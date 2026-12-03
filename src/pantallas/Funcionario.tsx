@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { type Dispatch, type SetStateAction, useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { ErrorApi } from '../api/http';
+import { ErrorApi, mensajeDeError } from '../api/http';
 import { type AgenciaCatalogo, describirFila, servicioParaAgencia } from '../api/catalogo';
 import { Turno, turnosApi } from '../api/turnos';
 import { useCatalogo } from '../api/useCatalogo';
@@ -30,6 +30,32 @@ function useFilaFuncionario() {
   return { catalogo, agencia, agenciaId, servicioFijo, servicioId, setServicioId };
 }
 
+/**
+ * El servidor sabe qué turno tiene este funcionario llamado o en atención: se recupera al recargar o
+ * volver a la pantalla, y el siguiente llamado sale de esa misma fila. Sin esto, tras recargar no
+ * podría llamar a nadie (el backend responde TURNO_EN_VENTANILLA) ni terminar el turno abierto.
+ */
+function useRecuperarVentanilla(
+  setActual: Dispatch<SetStateAction<Turno | null>>,
+  setServicioId: (id: string) => void,
+  setMensaje: (mensaje: string) => void,
+) {
+  useEffect(() => {
+    let vigente = true;
+    turnosApi
+      .enVentanilla()
+      .then((abierto) => {
+        if (!vigente || !abierto) return;
+        setActual((previo) => previo ?? abierto);
+        setServicioId(abierto.servicioId);
+      })
+      .catch((err: unknown) => vigente && setMensaje(mensajeDeError(err)));
+    return () => {
+      vigente = false;
+    };
+  }, [setActual, setServicioId, setMensaje]);
+}
+
 function textoDeError(err: unknown): string {
   return err instanceof ErrorApi ? err.problema.detail ?? err.message : 'No se pudo completar la acción';
 }
@@ -45,6 +71,8 @@ export function Funcionario() {
   const [accion, setAccion] = useState<string | null>(null);
   const [mensaje, setMensaje] = useState<string | null>(null);
 
+  useRecuperarVentanilla(setActual, setServicioId, setMensaje);
+
   const ejecutar: Ejecutar = async (nombre, operacion) => {
     setAccion(nombre);
     setMensaje(null);
@@ -54,6 +82,8 @@ export function Funcionario() {
       setActual(resultado);
     } catch (err) {
       setMensaje(textoDeError(err));
+      // El turno pudo cambiar sin esta pantalla (venció, lo cerró el sistema o sigue abierto): se relee.
+      await turnosApi.enVentanilla().then(setActual, () => undefined);
     } finally {
       setAccion(null);
     }
